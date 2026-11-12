@@ -47,3 +47,7 @@ paths = ["/var/log/nginx/webstats.access.log"]
 [[sites]]
 name = "herzogenclave.com"
 paths = ["/var/log/nginx/webstats.access.log"]
+
+[[sites]]
+name = "ordinarymeans.live"
+paths = ["/var/log/nginx/webstats.access.log"]

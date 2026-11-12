@@ -221,7 +221,8 @@ actual access-log paths and format are confirmed.
 ## Configuration
 
 Copy [`config.example.toml`](config.example.toml) and edit it outside the source
-tree. Adding a site requires only another `[[sites]]` block and its log path.
+tree. To add a site, add a `[[sites]]` block with its log path. For sites using
+the shared production log, add their hostnames to the nginx map as well.
 
 `logs.format = "combined"` uses the standard format:
 
@@ -283,7 +284,7 @@ sudo chown www-data:adm /var/log/nginx/webstats.access.log
 sudo chmod 0640 /var/log/nginx/webstats.access.log
 ```
 
-The map includes only the six ordinary sites. It deliberately excludes Ad
+The map includes only the selected ordinary sites. It deliberately excludes Ad
 Fontes from the inherited log, as well as Fuse, Wordfall, unknown hosts, and
 IP-address scans.
 

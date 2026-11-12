@@ -46,7 +46,7 @@ were then supplied from the Hetzner server on 2026-09-28.
 
 `config.example.toml` now uses one dedicated host-prefixed log at
 `/var/log/nginx/webstats.access.log` and the `combined_host` parser. The nginx
-configuration in `deploy/nginx-webstats-log.conf` writes only the six ordinary
+configuration in `deploy/nginx-webstats-log.conf` writes only the ordinary
 sites selected in its map. It excludes Ad Fontes, Fuse, Wordfall, unknown hosts,
 and IP-address scans from the inherited log.
 

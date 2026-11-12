@@ -24,6 +24,8 @@ class DeploymentConfigTests(unittest.TestCase):
             "www.alexis.tips",
             "herzogenclave.com",
             "www.herzogenclave.com",
+            "ordinarymeans.live",
+            "www.ordinarymeans.live",
         }
         for host in included:
             self.assertRegex(map_body, rf"(?m)^\s*{re.escape(host)}\s+1;")
@@ -80,6 +82,7 @@ class DeploymentConfigTests(unittest.TestCase):
         configured = set(re.findall(r'^name = "([^"]+)"$', text, re.MULTILINE))
 
         self.assertIn("ad-fontes.app", configured)
+        self.assertIn("ordinarymeans.live", configured)
         self.assertNotIn("fuse.ospdy.com", configured)
         self.assertNotIn("wordfall.ospdy.com", configured)
 
