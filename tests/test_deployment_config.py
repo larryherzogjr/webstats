@@ -28,6 +28,8 @@ class DeploymentConfigTests(unittest.TestCase):
             "www.ordinarymeans.live",
             "ordinarymeans.org",
             "www.ordinarymeans.org",
+            "imav.org",
+            "www.imav.org",
         }
         for host in included:
             self.assertRegex(map_body, rf"(?m)^\s*{re.escape(host)}\s+1;")
@@ -86,6 +88,7 @@ class DeploymentConfigTests(unittest.TestCase):
         self.assertIn("ad-fontes.app", configured)
         self.assertIn("ordinarymeans.live", configured)
         self.assertIn("ordinarymeans.org", configured)
+        self.assertIn("imav.org", configured)
         self.assertNotIn("fuse.ospdy.com", configured)
         self.assertNotIn("wordfall.ospdy.com", configured)
 
