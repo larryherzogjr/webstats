@@ -59,3 +59,7 @@ paths = ["/var/log/nginx/webstats.access.log"]
 [[sites]]
 name = "imav.org"
 paths = ["/var/log/nginx/webstats.access.log"]
+
+[[sites]]
+name = "ombible.org"
+paths = ["/var/log/nginx/webstats.access.log"]

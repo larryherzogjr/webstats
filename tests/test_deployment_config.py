@@ -30,6 +30,7 @@ class DeploymentConfigTests(unittest.TestCase):
             "www.ordinarymeans.org",
             "imav.org",
             "www.imav.org",
+            "ombible.org",
         }
         for host in included:
             self.assertRegex(map_body, rf"(?m)^\s*{re.escape(host)}\s+1;")
@@ -37,6 +38,7 @@ class DeploymentConfigTests(unittest.TestCase):
         self.assertNotIn("ad-fontes.app", map_body)
         self.assertNotIn("fuse.ospdy.com", map_body)
         self.assertNotIn("wordfall.ospdy.com", map_body)
+        self.assertNotIn("www.ombible.org", map_body)
 
     def test_ad_fontes_has_private_query_free_format(self):
         text = (ROOT / "deploy/nginx-webstats-log.conf").read_text(encoding="utf-8")
@@ -89,6 +91,7 @@ class DeploymentConfigTests(unittest.TestCase):
         self.assertIn("ordinarymeans.live", configured)
         self.assertIn("ordinarymeans.org", configured)
         self.assertIn("imav.org", configured)
+        self.assertIn("ombible.org", configured)
         self.assertNotIn("fuse.ospdy.com", configured)
         self.assertNotIn("wordfall.ospdy.com", configured)
 

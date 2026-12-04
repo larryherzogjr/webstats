@@ -291,6 +291,10 @@ The map includes only the selected ordinary sites. It deliberately excludes Ad
 Fontes from the inherited log, as well as Fuse, Wordfall, unknown hosts, and
 IP-address scans.
 
+For `ombible.org`, log the apex hostname only. The site's nginx configuration
+already disables access logging under `/omsb/library/` and `/omsb-library/`.
+Keep those location overrides when updating the site.
+
 In the HTTPS `server` block for `ad-fontes.app`, replace:
 
 ```nginx
