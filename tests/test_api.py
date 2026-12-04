@@ -12,7 +12,7 @@ from webstats.app import create_app
 from webstats.api import _referrer_group
 from webstats.auth import _attempts, _credential_token
 from webstats.config import Config, GeoIPConfig, ServerConfig, SiteConfig, StorageConfig
-from webstats.db import connect, insert_requests, site_id_map
+from webstats.db import connect, initialize, insert_requests, site_id_map
 from webstats.ingest import ingest_once
 from webstats.rollup import recompute_day
 
@@ -52,6 +52,13 @@ class ApiTests(unittest.TestCase):
             sites=(SiteConfig("example.com", (self.log,)),),
             source_path=root / "config.toml",
         )
+        with connect(self.config.storage.db_path) as conn:
+            initialize(conn, self.config)
+            conn.executemany(
+                """INSERT INTO chronicle_pages(site_id,path,url,first_seen_at,last_seen_at,state)
+                   VALUES (1,?,'https://example.com/',1,1,'published')""",
+                [("/one",), ("/linked-essay",)],
+            )
         ingest_once(self.config)
         self.app = create_app(self.config)
         self.app.config.update(TESTING=True, SESSION_COOKIE_SECURE=False)
@@ -343,6 +350,11 @@ class ApiTests(unittest.TestCase):
             site_id = conn.execute(
                 "INSERT INTO sites(name) VALUES ('ad-fontes.app')"
             ).lastrowid
+            conn.execute(
+                """INSERT INTO chronicle_pages(site_id,path,url,first_seen_at,last_seen_at,state)
+                   VALUES (?,'/reader/essay','https://ad-fontes.app/reader/essay',1,1,'published')""",
+                (site_id,),
+            )
             insert_requests(conn, [(
                 "ad-fontes-page", "ad-fontes-page-fingerprint", site_id,
                 1790586900, "2026-09-28", "reader", "GET", "/reader/essay",
@@ -369,6 +381,89 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(pages["pages"][0]["path"], "/reader/essay")
         self.assertEqual(journeys["totals"]["sessions"], 1)
         self.assertFalse(journeys["privacy"]["protected"])
+
+    def test_readership_reconciles_paginated_paths_and_coverage(self):
+        day = "2026-11-27"
+        with connect(self.config.storage.db_path) as conn:
+            site = site_id_map(conn)["example.com"]
+            cases = [
+                ("/read/LEV/27", "GET", 200, "text/html", 0),
+                ("/read/LEV/27", "GET", 200, None, 0),
+                ("/index.json", "GET", 200, "application/json", 0),
+                ("/old-index.json", "GET", 200, None, 0),
+                ("/api/passage", "GET", 200, None, 0),
+                ("/player/", "GET", 200, "text/html", 0),
+                ("/player", "GET", 301, None, 0),
+                ("/player/", "HEAD", 200, "text/html", 0),
+                ("/player/", "GET", 304, None, 0),
+                ("/stream.mp3", "GET", 206, "audio/mpeg", 0),
+                ("/stream.mp3", "GET", 200, None, 0),
+                ("/status", "GET", 500, "text/html", 0),
+                ("/missing", "GET", 404, "text/html", 0),
+                ("/wp-login.php", "GET", 200, "text/html", 0),
+                ("/article.php", "GET", 200, None, 0),
+                ("/crawler", "GET", 200, "text/html", 1),
+            ]
+            for n, (path, method, status, mime, bot) in enumerate(cases):
+                insert_requests(conn, [(
+                    f"coverage-{n}", "fingerprint", site, n+1, day, "reader", method,
+                    path, None, status, 12, None, None, "Mozilla/5.0", "Chrome", "Other",
+                    bot, 0, None, None, mime,
+                )])
+            recompute_day(conn, day)
+            recompute_day(conn, "2026-11-28")
+        params = "from=2026-11-26&to=2026-11-28"
+        endpoint = "/api/readership?"
+        self.assertEqual(self.client.get(endpoint + params).status_code, 401)
+        self.authenticate()
+        overview = self.client.get(endpoint + params).get_json()
+        self.assertEqual(overview["totals"], {"page_views": 4, "visitor_days": 1, "estimated_views": 2})
+        self.assertEqual(overview["coverage"], {"available_days": 2, "unavailable_days": 1})
+        self.assertEqual([r["page_views"] for r in overview["series"]], [None, 4, 0])
+        self.assertEqual(overview["sites"][0]["page_views"], 4)
+        self.assertEqual([(p["site"], p["path"], p["page_views"]) for p in overview["pages"]],
+                         [("example.com", "/read/LEV/27", 2), ("example.com", "/article.php", 1),
+                          ("example.com", "/player/", 1)])
+        site_url = endpoint + params + "&site=example.com&limit=1"
+        ranked = [self.client.get(site_url + f"&offset={n}").get_json()["pages"][0]
+                  for n in range(3)]
+        self.assertEqual(sum(r["page_views"] for r in ranked), 4)
+        self.assertEqual(ranked[0]["path"], "/read/LEV/27")
+        detail = self.client.get(site_url + "&path=/read/LEV/27").get_json()
+        self.assertEqual(detail["totals"]["page_views"], ranked[0]["page_views"])
+        self.assertEqual(detail["totals"]["estimated_views"], 1)
+        self.assertEqual(detail["first_seen"], day)
+        self.assertEqual(detail["last_seen"], day)
+        status = self.client.get("/api/site/example.com/status?" + params).get_json()
+        self.assertEqual(sum(r["requests"] for r in status["statuses"]), 15)
+        empty = self.client.get(endpoint + "from=2026-01-01&to=2026-01-01").get_json()
+        self.assertIsNone(empty["totals"]["page_views"])
+
+    def test_live_readership_matches_rankings_and_reclassifies_on_rebuild(self):
+        self.authenticate()
+        with connect(self.config.storage.db_path) as conn:
+            ts, day = conn.execute("SELECT ts,day FROM requests WHERE path='/one'").fetchone()
+            other = conn.execute("INSERT INTO sites(name) VALUES ('second.test')").lastrowid
+            for i, (path, mime) in enumerate([("/one", "text/html"), ("/feed", "application/json")]):
+                insert_requests(conn, [(f"live-type-{i}", "fp", other, ts, day, "client", "GET", path,
+                                        None, 200, 100, None, None, "browser", "Chrome", "Other",
+                                        0, 0, None, 10, mime)])
+            recompute_day(conn, day)
+        now = datetime.fromtimestamp(ts + 30, ZoneInfo("UTC"))
+        with patch("webstats.api.datetime", wraps=datetime) as clock:
+            clock.now.return_value = now
+            live = self.client.get("/api/live?metric=page_views").get_json()
+            ranked = self.client.get(f"/api/readership?from={day}&to={day}").get_json()
+            self.assertEqual([(p["site"], p["path"]) for p in ranked["pages"]],
+                             [("example.com", "/one"), ("second.test", "/one")])
+            self.assertEqual(live["totals"]["requests"], ranked["totals"]["page_views"])
+            self.assertEqual({r["path"] for r in live["activity"]}, {"/one"})
+            with connect(self.config.storage.db_path) as conn:
+                conn.execute("UPDATE requests SET content_type='application/json' WHERE site_id=?", (other,))
+                recompute_day(conn, day)
+            scoped = self.client.get("/api/live?metric=page_views&site=second.test").get_json()
+            self.assertEqual(scoped["sites"][0]["requests"], 0)
+            self.assertEqual(scoped["activity"], [])
 
     def test_detail_endpoints_match_hand_count(self):
         self.authenticate()

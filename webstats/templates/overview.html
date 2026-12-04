@@ -3,32 +3,42 @@
 {% block page_id %}overview{% endblock %}
 {% block content %}
 <div class="page-heading">
-  <div><p class="eyebrow">All properties</p><h1>Traffic overview</h1></div>
+  <h1>Readership overview</h1>
   <p id="range-label" class="range-label"></p>
 </div>
-{% include "_filters.html" %}
+{% with readership_filter=true %}{% include "_filters.html" %}{% endwith %}
 <div id="page-error" class="alert hidden" role="alert"></div>
-<section id="site-cards" class="site-grid" aria-live="polite"></section>
+<section class="metric-grid overview-metrics" id="server-metrics" aria-label="Selected period"><p role="status">Loading traffic…</p></section>
+<p id="readership-note" class="legend-note" aria-live="polite"></p>
+<div class="overview-rankings">
+  <section class="panel">
+    <div class="panel-heading"><h2>Sites</h2></div>
+    <div class="table-wrap"><table><thead><tr><th>Site</th><th id="sites-measure">Page views</th><th>Visitor-days</th></tr></thead><tbody id="sites-ranked"></tbody></table></div>
+  </section>
+  <section id="top-pages" class="panel">
+    <div class="panel-heading"><h2>Most-read pages</h2><span class="legend-note">Across all sites</span></div>
+    <div class="table-wrap"><table><thead><tr><th>Page and site</th><th>Page views</th></tr></thead><tbody id="overview-pages"></tbody></table></div>
+  </section>
+</div>
 <section class="panel chart-panel">
-  <div class="panel-heading"><div><p class="eyebrow">Daily traffic</p><h2>Requests by site</h2></div><span class="legend-note">Humans, pages only by default</span></div>
-  <div class="chart-wrap"><canvas id="overview-chart"></canvas></div>
+  <div class="panel-heading"><h2 id="overview-chart-heading">Daily page views</h2></div>
+  <div class="chart-wrap"><canvas id="overview-chart" aria-label="Daily traffic for the selected period" role="img"></canvas></div>
 </section>
-<section class="metric-grid" id="server-metrics" aria-label="Server-wide metrics"></section>
-<section class="panel briefing-preview">
+<section class="panel briefing-preview" data-request-detail hidden>
   <div class="panel-heading">
     <div><p class="eyebrow">Weekly briefing</p><h2 id="briefing-preview-heading">What changed</h2></div>
     <a class="text-link" href="{{ url_for('views.briefings') }}">Read the full briefing</a>
   </div>
   <div id="briefing-preview" class="briefing-prose" aria-live="polite"></div>
 </section>
-<section class="panel pulse-preview">
+<section class="panel pulse-preview" data-request-detail hidden>
   <div class="panel-heading">
     <div><p class="eyebrow">Content pulse</p><h2>Pages changing state</h2></div>
     <a class="text-link" href="{{ url_for('views.pulse') }}">Explore Content Pulse</a>
   </div>
   <div id="pulse-preview" class="pulse-preview-grid" aria-live="polite"></div>
 </section>
-<section class="panel">
+<section class="panel" data-request-detail hidden>
   <div class="panel-heading">
     <div><p class="eyebrow">Automatic observations</p><h2>What happened</h2></div>
     <a class="text-link" href="{{ url_for('views.ai_crawlers') }}">Explore AI crawlers</a>

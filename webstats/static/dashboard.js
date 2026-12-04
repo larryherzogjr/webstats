@@ -30,6 +30,24 @@
     const toggle = document.querySelector(".nav-toggle");
     const nav = document.querySelector("#primary-nav");
     if (!toggle || !nav) return;
+    const scopedDestinations = new Set(["/live", "/links", "/ai-crawlers", "/ai-policy", "/reliability",
+      "/inbox", "/changes", "/episodes", "/content", "/chronicle", "/journeys", "/galaxy", "/feed-readers"]);
+    function syncNavigation() {
+      const state = new URLSearchParams(window.location.search);
+      const site = document.body.dataset.site || state.get("site");
+      for (const link of nav.querySelectorAll("a")) {
+        const dest = new URL(link.href);
+        dest.search = "";
+        if (!["/live", "/health", "/errors", "/almanac", "/briefings"].includes(dest.pathname)) {
+          for (const key of ["from", "to"]) if (state.has(key)) dest.searchParams.set(key, state.get(key));
+        }
+        if (site && scopedDestinations.has(dest.pathname)) dest.searchParams.set("site", site);
+        link.href = dest.pathname + dest.search;
+      }
+    }
+    syncNavigation();
+    nav.addEventListener("focusin", syncNavigation);
+    nav.addEventListener("pointerdown", syncNavigation);
     const compactNavigation = window.matchMedia("(max-width: 980px)");
     const groups = [...nav.querySelectorAll(".nav-group")];
     const closeGroups = exception => groups.forEach(group => {
@@ -101,6 +119,7 @@
     const valid = validDate(from) && validDate(to) && from <= to;
     return {
       range: valid ? { from, to } : fallback,
+      metric: params.get("metric") || (params.get("bots") === "1" || params.get("assets") === "1" ? "requests" : "page_views"),
       bots: params.get("bots") === "1",
       assets: params.get("assets") === "1",
       site: params.get("site") || "",
@@ -126,7 +145,9 @@
   }
 
   function filters() {
+    const select = document.querySelector("#traffic-metric");
     return {
+      ...(select ? { metric: select.value } : {}),
       bots: document.querySelector("#include-bots")?.checked ? "1" : "0",
       assets: document.querySelector("#include-assets")?.checked ? "1" : "0",
     };
@@ -221,7 +242,18 @@
     const bots = document.querySelector("#include-bots");
     const assets = document.querySelector("#include-assets");
 
+    const measure = document.querySelector("#traffic-metric");
+    function renderMetric() {
+      if (!measure) return;
+      document.querySelectorAll("[data-request-detail]").forEach(panel => { panel.hidden = measure.value !== "requests"; });
+      for (const control of [bots, assets]) {
+        if (control) control.closest("label").hidden = measure.value === "page_views";
+      }
+    }
+
     function renderState(state) {
+      if (measure) measure.value = state.metric === "requests" ? "requests" : "page_views";
+      renderMetric();
       range = state.range;
       scopeSite = state.site;
       if (page === "site") {
@@ -236,8 +268,8 @@
       }
       from.value = range.from;
       to.value = range.to;
-      if (bots) bots.checked = state.bots;
-      if (assets) assets.checked = state.assets;
+      if (bots) bots.checked = state.bots && measure?.value !== "page_views";
+      if (assets) assets.checked = state.assets && measure?.value !== "page_views";
       const siteSelect = document.querySelector("#site-filter");
       if (siteSelect) siteSelect.value = scopeSite;
       const chronicleKindSelect = document.querySelector("#chronicle-kind");
@@ -267,6 +299,16 @@
       if (!validDate(from.value) || !validDate(to.value) || from.value > to.value) return showError(new Error("Choose a valid date range."));
       range = { from: from.value, to: to.value };
       document.querySelectorAll("[data-days]").forEach(item => item.classList.remove("active"));
+      pagesOffset = 0;
+      syncUrl();
+      reload();
+    });
+    measure?.addEventListener("change", () => {
+      if (measure.value === "page_views") {
+        bots.checked = false;
+        assets.checked = false;
+      }
+      renderMetric();
       pagesOffset = 0;
       syncUrl();
       reload();
@@ -373,10 +415,10 @@
   function eventPresentation(event) {
     const value = fmt.format(event.value || 0);
     const presentations = {
-      new_page: ["New content discovered", `${event.path} received its first successful human visit`, "page"],
+      new_page: ["New content discovered", `${event.path} first appeared in corroborated page-view history`, "page"],
       new_referrer: ["New referrer", `${event.source} led someone to ${event.path}`, "referrer"],
       first_ai_visit: ["First AI crawler sighting", `${event.agent} visited ${event.path}`, "crawler"],
-      traffic_record: ["New traffic record", `${event.site} reached ${value} human page requests`, "record"],
+      traffic_record: ["New traffic record", `${event.site} reached ${value} filtered requests`, "record"],
       traffic_spike: ["Unusual attention", `${event.site} received ${value} requests—well above its recent baseline`, "spike"],
       visitor_milestone: ["Visitor-day milestone", `${event.site} passed ${value} visitor-days`, "milestone"],
       feed_subscriber_milestone: ["RSS readership milestone", `${event.source} reported ${value} subscribers to ${event.path}`, "feed"],
@@ -397,26 +439,6 @@
   function writeInboxSeenAt(value) {
     try { window.localStorage.setItem("webstatsInboxSeenAt", String(value)); }
     catch (_error) { /* Browser storage can be disabled without breaking Inbox. */ }
-  }
-
-  function updateInboxCount(count, limited = false) {
-    const badge = document.querySelector("#inbox-count");
-    if (!badge) return;
-    badge.classList.toggle("hidden", count === 0);
-    badge.textContent = count ? (limited ? `${count}+` : String(count)) : "";
-    badge.setAttribute("aria-label", `${count} unread discoveries`);
-  }
-
-  async function loadInboxBadge() {
-    try {
-      const fallback = defaultRange(7).from;
-      const from = inboxSeenAt ? localDate(new Date(inboxSeenAt * 1000)) : fallback;
-      const data = await api(`/api/inbox?${new URLSearchParams({ from, to: serverToday, limit: "500" })}`);
-      const unread = data.events.filter(item => item.occurred_at > inboxSeenAt).length;
-      updateInboxCount(unread, data.limited);
-    } catch (_error) {
-      updateInboxCount(0);
-    }
   }
 
   function renderEvents(events, selector = "#event-journal") {
@@ -444,49 +466,93 @@
     },
   };
 
+  function loadReadership(extra = {}) {
+    if (document.querySelector("#traffic-metric").value === "requests") return null;
+    return api(`/api/readership?${query(extra)}`);
+  }
+
+  function countLabel(value) {
+    return value == null ? "Unavailable" : fmt.format(value);
+  }
+
+  function readershipNote(report) {
+    const parts = [];
+    if (report) {
+      parts.push("Page views estimate readership from successful page loads after filtering automation.");
+      if (report.totals.estimated_views != null) {
+        parts.push(`${fmt.format(report.totals.estimated_views)} of ${fmt.format(report.totals.page_views)} views estimated from paths without a recorded response type.`);
+      }
+      if (report.coverage.unavailable_days) {
+        parts.push(`Coverage unavailable for ${report.coverage.unavailable_days} of ${report.coverage.available_days + report.coverage.unavailable_days} days. Totals include covered days only.`);
+      }
+    }
+    if (report && page === "overview") parts.push("A visitor-day counts one network address per site per day.");
+    if (range.from <= serverToday && range.to >= serverToday) parts.push("Today is partial.");
+    document.querySelector("#readership-note").textContent = parts.join(" ");
+  }
+
   async function loadOverview() {
     clearError();
+    const suffix = query();
+    const showRequestInsights = filters().metric === "requests";
     try {
-      const [data, journal, briefing, pulse] = await Promise.all([
-        api(`/api/overview?${query()}`),
-        api(`/api/events?${query({ limit: 100 })}`),
-        api("/api/briefing"),
-        api("/api/pulse?limit=3"),
-      ]);
+      const [data, journal, briefing, pulse] = showRequestInsights
+        ? await Promise.all([api(`/api/overview?${suffix}`), api(`/api/events?${query({ limit: 100 })}`),
+            api("/api/briefing"), api("/api/pulse?limit=3")])
+        : [await loadReadership({ limit: 10 }), null, null, null];
+      if (suffix !== query()) return;
+      const readership = showRequestInsights ? null : data;
+      const label = readership ? "Page views" : "Requests";
+      const key = readership ? "page_views" : "requests";
       document.querySelector("#range-label").textContent = dateLabel(data.from, data.to);
-      document.querySelector("#site-cards").innerHTML = data.sites.map(site => {
-        const change = site.change_percent;
-        const changeText = change === null ? "No prior data" : `${change > 0 ? "+" : ""}${change}%`;
-        const changeClass = change > 0 ? "change-up" : change < 0 ? "change-down" : "";
-        return `<a class="site-card" href="/site/${encodeURIComponent(site.name)}?${escapeHtml(query())}"><span class="site-name">${escapeHtml(site.name)}</span><strong class="site-value">${fmt.format(site.requests)}</strong><span class="site-meta"><span>${fmt.format(site.unique_visitors)} visitor-days</span><span class="${changeClass}">${changeText}</span></span></a>`;
-      }).join("");
-      const days = [...new Set(data.timeseries.map(row => row.day))];
-      const sites = data.sites.map(site => site.name);
-      const seriesValues = new Map(
-        data.timeseries.map(row => [`${row.day}\0${row.site}`, row.requests])
-      );
+      document.querySelector("#top-pages").hidden = !readership;
+      document.querySelector("#sites-measure").textContent = label;
+      document.querySelector("#overview-chart-heading").textContent = `Daily ${label.toLowerCase()}`;
+      readershipNote(readership);
+      const ranked = [...data.sites].sort((a, b) => b[key] - a[key] || a.name.localeCompare(b.name));
+      fillTable("#sites-ranked", ranked, [
+        { key: "name", format: name => `<a class="table-link" href="/site/${encodeURIComponent(name)}?${escapeHtml(suffix)}">${escapeHtml(name)}</a>` },
+        { key, format: countLabel },
+        { key: readership ? "visitor_days" : "unique_visitors", format: countLabel },
+      ]);
+      if (readership) {
+        fillTable("#overview-pages", data.pages, [
+          { key: "path", format: (path, row) => `<a class="table-link" href="${escapeHtml(pageStoryHref(row, data.from, data.to))}">${escapeHtml(path)}</a><small class="table-subtitle">${escapeHtml(row.site)}</small>` },
+          { key: "page_views", format: countLabel },
+        ], data.coverage.available_days ? "No qualifying page views in this period." : "No readership coverage in this period.");
+      }
+      const daily = new Map();
+      for (const row of readership ? data.series : data.timeseries) {
+        if (!daily.has(row.day)) daily.set(row.day, null);
+        if (row[key] != null) daily.set(row.day, (daily.get(row.day) || 0) + row[key]);
+      }
+      const days = [...daily.keys()].sort();
       updateChart("overview", document.querySelector("#overview-chart"), {
-        type: "line",
-        data: { labels: days, datasets: sites.map((site, index) => ({ label: site, data: days.map(day => seriesValues.get(`${day}\0${site}`) || 0), borderColor: colors[index % colors.length], backgroundColor: `${colors[index % colors.length]}22`, tension: .3, pointRadius: 2, fill: false })) },
-        options: optionsWithMoments(journal.events),
-        plugins: [momentMarkerPlugin],
+        type: "line", data: { labels: days, datasets: [{ label,
+          data: days.map(day => daily.get(day)), borderColor: colors[0],
+          backgroundColor: colors[0] + "20", fill: true, pointRadius: 2, tension: .25 }] },
+        options: showRequestInsights ? optionsWithMoments(journal.events) : chartOptions,
+        plugins: showRequestInsights ? [momentMarkerPlugin] : [],
       });
-      document.querySelector("#server-metrics").innerHTML = [
-        metric("Total requests", fmt.format(data.totals.requests)),
-        metric("Visitor-days", fmt.format(data.totals.unique_visitors)),
+      document.querySelector("#server-metrics").innerHTML = readership ? [
+        metric("Page views", countLabel(data.totals.page_views)),
+        metric("Site visitor-days", countLabel(data.totals.visitor_days)),
+        metric("Sites with views", data.coverage.available_days ? data.sites.filter(site => site.page_views > 0).length : "Unavailable"),
+      ].join("") : [
+        metric("Filtered requests", fmt.format(data.totals.requests)),
         metric("Bandwidth", compactBytes(data.totals.bytes)),
-        metric("Client error rate (4xx)", `${data.totals.client_error_rate}%`),
-        metric("Server error rate (5xx)", `${data.totals.server_error_rate}%`),
-        metric("Bot share", `${data.totals.bot_share}%`),
+        metric("Server errors (5xx)", `${data.totals.server_error_rate}%`),
       ].join("");
-      document.querySelector("#briefing-preview-heading").textContent = briefing.week.complete
-        ? `Week of ${dateLabel(briefing.week.from, briefing.week.to)}`
-        : `This week so far · ${dateLabel(briefing.week.from, briefing.week.to)}`;
-      document.querySelector("#briefing-preview").innerHTML = briefing.narrative.slice(0, 3)
-        .map((line, index) => `<p${index === 0 ? ' class="lead"' : ""}>${escapeHtml(line)}</p>`)
-        .join("");
-      renderPulsePreview(pulse);
-      renderEvents(journal.events);
+      if (showRequestInsights) {
+        document.querySelector("#briefing-preview-heading").textContent = briefing.week.complete
+          ? `Week of ${dateLabel(briefing.week.from, briefing.week.to)}`
+          : `This week so far · ${dateLabel(briefing.week.from, briefing.week.to)}`;
+        document.querySelector("#briefing-preview").innerHTML = briefing.narrative.slice(0, 3)
+          .map((line, index) => `<p${index === 0 ? ' class="lead"' : ""}>${escapeHtml(line)}</p>`)
+          .join("");
+        renderPulsePreview(pulse);
+        renderEvents(journal.events);
+      }
     } catch (error) { showError(error); }
   }
 
@@ -658,14 +724,14 @@
       }).join("");
       const narrative = data.narrative.length
         ? data.narrative
-        : ["The week was quiet. No human page traffic or notable automatic moments were recorded."];
+        : ["The week was quiet. No filtered traffic or notable automatic moments were recorded."];
       document.querySelector("#briefing-narrative").innerHTML = narrative
         .map((line, index) => `<p${index === 0 ? ' class="lead"' : ""}>${escapeHtml(line)}</p>`)
         .join("");
       const requestChange = data.summary.request_change_percent;
       const visitorChange = data.summary.visitor_change_percent;
       document.querySelector("#briefing-metrics").innerHTML = [
-        metric("Human page requests", fmt.format(data.summary.requests)),
+        metric("Filtered requests", fmt.format(data.summary.requests)),
         metric("Traffic change", requestChange === null ? "New activity" : `${requestChange > 0 ? "+" : ""}${requestChange}%`),
         metric("Visitor-days", fmt.format(data.summary.visitor_days)),
         metric("Visitor change", visitorChange === null ? "New activity" : `${visitorChange > 0 ? "+" : ""}${visitorChange}%`),
@@ -816,40 +882,53 @@
       const interval = range.from === range.to ? "hour" : "day";
       const overviewLink = document.querySelector("#overview-link");
       if (overviewLink) overviewLink.href = `/?${siteQuery()}`;
-      const [series, pages, referrers, statuses, agents, countries, journal] = await Promise.all([
-        api(`/api/site/${encodeURIComponent(site)}/timeseries?${query({ interval })}`),
-        api(`/api/site/${encodeURIComponent(site)}/pages?${suffix}&limit=25&offset=${pagesOffset}`),
-        api(`/api/site/${encodeURIComponent(site)}/referrers?${suffix}`),
-        api(`/api/site/${encodeURIComponent(site)}/status?${suffix}`),
-        api(`/api/site/${encodeURIComponent(site)}/agents?${suffix}`),
-        api(`/api/site/${encodeURIComponent(site)}/countries?${suffix}`),
-        api(`/api/events?${query({ site, limit: 100 })}`),
+      const pageViews = document.querySelector("#traffic-metric").value === "page_views";
+      const [series, pages, referrers, statuses, agents, countries, journal, readership] = await Promise.all([
+        pageViews ? null : api(`/api/site/${encodeURIComponent(site)}/timeseries?${query({ interval })}`),
+        pageViews ? null : api(`/api/site/${encodeURIComponent(site)}/pages?${suffix}&limit=25&offset=${pagesOffset}`),
+        pageViews ? null : api(`/api/site/${encodeURIComponent(site)}/referrers?${suffix}`),
+        pageViews ? null : api(`/api/site/${encodeURIComponent(site)}/status?${suffix}`),
+        pageViews ? null : api(`/api/site/${encodeURIComponent(site)}/agents?${suffix}`),
+        pageViews ? null : api(`/api/site/${encodeURIComponent(site)}/countries?${suffix}`),
+        pageViews ? null : api(`/api/events?${query({ site, limit: 100 })}`),
+        loadReadership({ site, offset: pagesOffset }),
       ]);
-      const actualInterval = series.interval;
-      const leadBuckets = new Set(series.leads.map(item => item.bucket));
+      if (suffix !== query()) return;
+      readershipNote(readership);
+      const summary = document.querySelector("#site-metrics");
+      summary.hidden = !readership;
+      if (readership) summary.innerHTML = metric("Page views", countLabel(readership.totals.page_views))
+        + metric("Visitor-days", countLabel(readership.totals.visitor_days));
+      const label = readership ? "Page views" : "Requests";
+      const actualInterval = readership ? "day" : series.interval;
+      const leadsData = readership ? [] : series.leads;
+      const buckets = readership ? readership.series : series.series;
+      const ranked = readership ? readership.pages : pages.pages;
+      document.querySelector("#top-pages-metric").textContent = label;
+      const leadBuckets = new Set(leadsData.map(item => item.bucket));
       updateChart("site", document.querySelector("#site-chart"), {
         type: "line",
-        data: { labels: series.series.map(row => actualInterval === "hour" ? `${row.bucket.slice(11, 16)} ${row.bucket.slice(-5)}` : row.bucket), datasets: [
-          { label: "Requests", data: series.series.map(row => row.requests), borderColor: colors[0], backgroundColor: `${colors[0]}22`, pointRadius: series.series.map(row => leadBuckets.has(row.bucket) ? 6 : 2), pointBackgroundColor: series.series.map(row => leadBuckets.has(row.bucket) ? "#f5c66b" : colors[0]), pointHoverRadius: 8, tension: .3, fill: true },
-          { label: actualInterval === "hour" ? "Hourly visitors" : "Daily visitors", data: series.series.map(row => row.unique_visitors), borderColor: colors[1], backgroundColor: "transparent", tension: .3 },
+        data: { labels: buckets.map(row => readership ? row.day : actualInterval === "hour" ? `${row.bucket.slice(11, 16)} ${row.bucket.slice(-5)}` : row.bucket), datasets: [
+          { label, data: buckets.map(row => readership ? row.page_views : row.requests), borderColor: colors[0], backgroundColor: `${colors[0]}22`, pointRadius: buckets.map(row => leadBuckets.has(row.bucket) ? 6 : 2), pointBackgroundColor: buckets.map(row => leadBuckets.has(row.bucket) ? "#f5c66b" : colors[0]), pointHoverRadius: 8, tension: .3, fill: true },
+          { label: actualInterval === "hour" ? "Hourly visitors" : "Daily visitors", data: buckets.map(row => readership ? row.visitor_days : row.unique_visitors), borderColor: colors[1], backgroundColor: "transparent", tension: .3 },
         ] },
         options: {
-          ...optionsWithMoments(actualInterval === "day" ? journal.events : []),
+          ...optionsWithMoments(actualInterval === "day" ? journal?.events || [] : []),
           onClick: (_event, elements) => {
-            if (elements.length) showInvestigation(site, series.series[elements[0].index].bucket, actualInterval);
+            if (elements.length) showInvestigation(site, buckets[elements[0].index][readership ? "day" : "bucket"], actualInterval);
           },
         },
         plugins: [momentMarkerPlugin],
       });
       const leads = document.querySelector("#traffic-leads");
-      leads.classList.toggle("hidden", !series.leads.length);
-      leads.innerHTML = series.leads.length
-        ? `<strong>Worth investigating</strong><div>${series.leads.map(item => `<button type="button" data-bucket="${escapeHtml(item.bucket)}" data-interval="${escapeHtml(actualInterval)}">${escapeHtml(actualInterval === "hour" ? item.bucket.slice(11, 16) : item.bucket)} · ${fmt.format(item.requests)} requests vs ${fmt.format(item.baseline)} usual</button>`).join("")}</div>`
+      leads.classList.toggle("hidden", !leadsData.length);
+      leads.innerHTML = leadsData.length
+        ? `<strong>Worth investigating</strong><div>${leadsData.map(item => `<button type="button" data-bucket="${escapeHtml(item.bucket)}" data-interval="${escapeHtml(actualInterval)}">${escapeHtml(actualInterval === "hour" ? item.bucket.slice(11, 16) : item.bucket)} · ${fmt.format(item.requests)} requests vs ${fmt.format(item.baseline)} usual</button>`).join("")}</div>`
         : "";
-      renderEvents(journal.events, "#site-event-journal");
+      if (journal) renderEvents(journal.events, "#site-event-journal");
       const heading = document.querySelector("#traffic-heading");
-      if (heading) heading.textContent = actualInterval === "hour" ? "Requests and hourly visitors" : "Requests and daily visitors";
-      fillTable("#pages-table", pages.pages, [
+      if (heading) heading.textContent = `${label} and ${actualInterval === "hour" ? "hourly" : "daily"} visitors`;
+      fillTable("#pages-table", ranked, [
         {
           key: "path",
           format: value => {
@@ -858,22 +937,24 @@
             return `<a class="table-link" href="${escapeHtml(href)}">${escapeHtml(value)}</a>`;
           },
         },
-        { key: "requests", format: fmt.format },
-        { key: "unique_visitors", format: fmt.format },
+        { key: readership ? "page_views" : "requests", format: fmt.format },
+        { key: readership ? "visitor_days" : "unique_visitors", format: fmt.format },
       ]);
       document.querySelector("#pages-prev").disabled = pagesOffset === 0;
-      document.querySelector("#pages-next").disabled = pages.pages.length < 25;
-      fillTable("#referrers-table", referrers.referrers, [{ key: "group" }, { key: "requests", format: fmt.format }]);
-      fillTable("#missing-table", statuses.top_404, [{ key: "path" }, { key: "requests", format: fmt.format }]);
-      fillTable("#browsers-table", agents.browsers.filter(row => !row.is_bot), [{ key: "ua_family" }, { key: "requests", format: fmt.format }]);
-      fillTable("#os-table", agents.operating_systems, [{ key: "os_family" }, { key: "requests", format: fmt.format }]);
-      fillTable("#countries-table", countries.countries, [{ key: "country" }, { key: "requests", format: fmt.format }], "GeoIP is disabled or no country data is available");
-      fillTable("#bots-table", agents.bots, [{ key: "ua_family" }, { key: "requests", format: fmt.format }]);
-      updateChart("status", document.querySelector("#status-chart"), {
-        type: "doughnut",
-        data: { labels: statuses.statuses.map(row => String(row.status)), datasets: [{ data: statuses.statuses.map(row => row.requests), backgroundColor: statuses.statuses.map((row, index) => colors[index % colors.length]), borderColor: "#142135", borderWidth: 3 }] },
-        options: { responsive: true, maintainAspectRatio: false, cutout: "68%", plugins: chartOptions.plugins },
-      });
+      document.querySelector("#pages-next").disabled = ranked.length < 25;
+      if (!pageViews) {
+        fillTable("#referrers-table", site === "ad-fontes.app" ? [] : referrers.referrers, [{ key: "group" }, { key: "requests", format: fmt.format }], site === "ad-fontes.app" ? "Source unavailable. This site omits referrers from its logs." : "No referrers in this range.");
+        fillTable("#missing-table", statuses.top_404, [{ key: "path" }, { key: "requests", format: fmt.format }]);
+        fillTable("#browsers-table", agents.browsers.filter(row => !row.is_bot), [{ key: "ua_family" }, { key: "requests", format: fmt.format }]);
+        fillTable("#os-table", agents.operating_systems, [{ key: "os_family" }, { key: "requests", format: fmt.format }]);
+        fillTable("#countries-table", countries.countries, [{ key: "country" }, { key: "requests", format: fmt.format }], "GeoIP is disabled or no country data is available");
+        fillTable("#bots-table", agents.bots, [{ key: "ua_family" }, { key: "requests", format: fmt.format }]);
+        updateChart("status", document.querySelector("#status-chart"), {
+          type: "doughnut",
+          data: { labels: statuses.statuses.map(row => String(row.status)), datasets: [{ data: statuses.statuses.map(row => row.requests), backgroundColor: statuses.statuses.map((row, index) => colors[index % colors.length]), borderColor: "#142135", borderWidth: 3 }] },
+          options: { responsive: true, maintainAspectRatio: false, cutout: "68%", plugins: chartOptions.plugins },
+        });
+      }
       if (caseInterval && caseBucket) {
         const caseDay = caseBucket.slice(0, 10);
         if (caseDay >= range.from && caseDay <= range.to) {
@@ -893,30 +974,41 @@
     try {
       const siteLink = document.querySelector("#site-link");
       if (siteLink) siteLink.href = `/site/${encodeURIComponent(site)}?${siteQuery()}`;
-      const data = await api(`/api/site/${encodeURIComponent(site)}/page?${query()}`);
+      const suffix = query();
+      const pageViews = filters().metric === "page_views";
+      const [data, readership] = await Promise.all([
+        pageViews ? null : api(`/api/site/${encodeURIComponent(site)}/page?${query()}`),
+        loadReadership({ site }),
+      ]);
+      if (suffix !== query()) return;
+      readershipNote(readership);
+      const label = readership ? "Page views" : "Requests";
+      const buckets = readership ? readership.series : data.series;
+      document.querySelector("#page-chart-heading").textContent = `${label} and visitor-days`;
       document.querySelector("#page-metrics").innerHTML = [
-        metric("Requests", fmt.format(data.totals.requests)),
-        metric("Visitor-days", fmt.format(data.totals.unique_visitors)),
-        metric("First seen", data.totals.first_seen || "Never"),
-        metric("Last seen", data.totals.last_seen || "Never"),
+        metric(label, countLabel(readership ? readership.totals.page_views : data.totals.requests)),
+        metric("Visitor-days", countLabel(readership ? readership.totals.visitor_days : data.totals.unique_visitors)),
+        metric("First seen", (readership ? readership.first_seen : data.totals.first_seen) || "No recorded sighting"),
+        metric("Last seen", (readership ? readership.last_seen : data.totals.last_seen) || "No recorded sighting"),
       ].join("");
       updateChart("page", document.querySelector("#page-chart"), {
         type: "line",
         data: {
-          labels: data.series.map(row => row.bucket),
+          labels: buckets.map(row => readership ? row.day : row.bucket),
           datasets: [
-            { label: "Requests", data: data.series.map(row => row.requests), borderColor: colors[0], backgroundColor: `${colors[0]}22`, tension: .3, fill: true },
-            { label: "Visitor-days", data: data.series.map(row => row.unique_visitors), borderColor: colors[1], backgroundColor: "transparent", tension: .3 },
+            { label, data: buckets.map(row => readership ? row.page_views : row.requests), borderColor: colors[0], backgroundColor: `${colors[0]}22`, tension: .3, fill: true },
+            { label: "Visitor-days", data: buckets.map(row => readership ? row.visitor_days : row.unique_visitors), borderColor: colors[1], backgroundColor: "transparent", tension: .3 },
           ],
         },
         options: chartOptions,
       });
-      fillTable("#page-referrers", data.referrers, [
+      if (pageViews) return;
+      fillTable("#page-referrers", site === "ad-fontes.app" ? [] : data.referrers, [
         { key: "group" },
         { key: "first_seen" },
         { key: "last_seen" },
         { key: "requests", format: fmt.format },
-      ], "No referrers to this page in this range.");
+      ], site === "ad-fontes.app" ? "Source unavailable. This site omits referrers from its logs." : "No referrers to this page in this range.");
       fillTable("#page-ai-agents", data.ai_agents, [
         { key: "agent", format: (value, row) => `<strong>${escapeHtml(value)}</strong><span class="table-subtitle">${escapeHtml(row.provider)}</span>` },
         { key: "purpose" },
@@ -1129,7 +1221,6 @@
       }).join("") : '<li class="empty">Nothing landed in this category and date range.</li>';
       if (data.to === serverToday && !inboxCategory && !scopeSite) {
         writeInboxSeenAt(data.generated_at);
-        updateInboxCount(0);
       }
     } catch (error) { showError(error); }
   }
@@ -1218,7 +1309,7 @@
       const radius = Math.min(20, 7 + 12 * Math.sqrt(node.weight / maxWeight));
       const href = galaxyNodeHref(node, galaxyData);
       const description = node.kind === "page"
-        ? `${node.site} ${node.path}: ${node.weight} human visits`
+        ? `${node.site} ${node.path}: ${node.weight} filtered requests`
         : node.kind === "source"
           ? `${node.source}: ${node.weight} referred visits`
           : `${node.agent} by ${node.provider}: ${node.weight} requests`;
@@ -1240,7 +1331,7 @@
         ? `${data.scope.site} is privacy-protected. Page Galaxy does not construct relationships from its activity.`
         : "";
       document.querySelector("#galaxy-metrics").innerHTML = [
-        metric("Human page visits", fmt.format(data.totals.page_requests)),
+        metric("Filtered requests", fmt.format(data.totals.page_requests)),
         metric("Pages", fmt.format(data.totals.pages)),
         metric("Mapped referring sites", fmt.format(data.totals.mapped_sources)),
         metric("AI readers", fmt.format(data.totals.ai_agents)),
@@ -1256,7 +1347,7 @@
         { key: "ai_requests", format: fmt.format },
         { key: "entrances", format: fmt.format },
         { key: "exits", format: fmt.format },
-      ], "No successful human pages in this range.");
+      ], "No successful filtered responses in this range.");
     } catch (error) { showError(error); }
   }
 
@@ -1364,13 +1455,13 @@
   async function loadLive() {
     clearError();
     try {
-      const parameters = new URLSearchParams({ minutes: "60", limit: "40" });
+      const parameters = new URLSearchParams({ minutes: "60", limit: "40", metric: "page_views" });
       if (scopeSite) parameters.set("site", scopeSite);
       const data = await api(`/api/live?${parameters}`);
       document.querySelector("#live-updated").textContent = `Updated ${new Date(data.generated_at * 1000).toLocaleTimeString()}`;
-      document.querySelector("#live-cards").innerHTML = data.sites.map(site => `<a class="site-card" href="/site/${encodeURIComponent(site.site)}"><span class="site-name">${escapeHtml(site.site)}</span><strong class="site-value">${fmt.format(site.requests)}</strong><span class="site-meta"><span>${fmt.format(site.unique_visitors)} visitors</span><span>${compactBytes(site.bytes)}</span></span></a>`).join("");
+      document.querySelector("#live-cards").innerHTML = data.sites.map(site => `<a class="site-card" href="/site/${encodeURIComponent(site.site)}"><span class="site-name">${escapeHtml(site.site)}</span><strong class="site-value">${fmt.format(site.requests)}</strong><span class="site-meta"><span>${fmt.format(site.unique_visitors)} visitors</span><span>Page views</span></span></a>`).join("");
       document.querySelector("#live-metrics").innerHTML = [
-        metric("Human page visits", fmt.format(data.totals.requests)),
+        metric("Page views", fmt.format(data.totals.requests)),
         metric("Recent visitors", fmt.format(data.totals.visitors)),
         metric("Countries", fmt.format(data.totals.countries)),
         metric("Active sites", fmt.format(data.totals.sites)),
@@ -1378,7 +1469,7 @@
       renderWorldRadar(data.countries);
       renderLiveStream(data.activity);
       document.querySelector("#live-privacy").textContent =
-        "Visitor counts use daily rotating IP hashes; raw IP addresses are never stored.";
+        "Activity reflects the latest log import. Visitor counts use daily rotating network-address hashes.";
     } catch (error) { showError(error); }
   }
 
@@ -1640,7 +1731,7 @@
         .map((line, index) => `<p${index === 0 ? ' class="lead"' : ""}>${escapeHtml(line)}</p>`)
         .join("");
       document.querySelector("#changes-metrics").innerHTML = [
-        metric("Human page requests", fmt.format(data.summary.requests)),
+        metric("Filtered requests", fmt.format(data.summary.requests)),
         metric("Request change", signed(data.summary.change)),
         metric("Visitor-day change", signed(data.summary.visitor_change)),
         metric("Bot change", signed(data.audience.bots.change)),
@@ -1868,7 +1959,7 @@
           const change = item.latency_change_ms === null ? "—" : `${item.latency_change_ms > 0 ? "+" : ""}${latencyLabel(item.latency_change_ms)}`;
           return `<tr><td><a class="table-link" href="${escapeHtml(href)}">${escapeHtml(item.path)}</a></td><td>${escapeHtml(item.site)}</td><td>${fmt.format(item.timed_requests)} / ${fmt.format(item.requests)}</td><td>${escapeHtml(latencyLabel(item.average_ms))}</td><td>${escapeHtml(latencyLabel(item.p95_ms))}</td><td>${escapeHtml(latencyLabel(item.previous_p95_ms))}</td><td>${escapeHtml(compactBytes(item.average_bytes))}</td><td class="${item.latency_change_ms > 0 ? "danger-text" : "change-up"}">${escapeHtml(change)}</td></tr>`;
         }).join("")
-        : '<tr><td colspan="8" class="empty">No successful human page responses in this window.</td></tr>';
+        : '<tr><td colspan="8" class="empty">No successful filtered responses in this window.</td></tr>';
       document.querySelector("#reliability-error-paths").innerHTML = data.error_paths.length
         ? data.error_paths.map(item => `<tr><td><a class="table-link" href="${escapeHtml(pageStoryHref(item, data.from, data.to))}">${escapeHtml(item.path)}</a></td><td>${escapeHtml(item.site)}</td><td>${fmt.format(item.status)}</td><td>${fmt.format(item.requests)}</td></tr>`).join("")
         : '<tr><td colspan="4" class="empty">No application error paths in this window.</td></tr>';
@@ -1971,7 +2062,7 @@
           const href = pageStoryHref(item, data.from, data.to);
           return `<tr><td><a class="table-link" href="${escapeHtml(href)}">${escapeHtml(item.path)}</a></td><td>${escapeHtml(item.site)}</td><td>${fmt.format(item.requests)}</td><td>${escapeHtml(item.last_seen || "—")}</td></tr>`;
         }).join("")
-        : '<tr><td colspan="4" class="empty">No active human pages sit outside the discovered sitemap inventory.</td></tr>';
+        : '<tr><td colspan="4" class="empty">No requested pages sit outside the discovered sitemap inventory.</td></tr>';
       document.querySelector("#content-conflicts").innerHTML = data.policy_conflicts.length
         ? data.policy_conflicts.map(item => {
           const href = pageStoryHref(item, data.from, data.to);
@@ -2210,8 +2301,6 @@
       loadInbox();
     });
     loadInbox();
-  } else {
-    loadInboxBadge();
   }
   if (page === "galaxy") {
     setupFilters(loadGalaxy);

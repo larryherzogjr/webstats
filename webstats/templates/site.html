@@ -7,12 +7,14 @@
   <div><p class="eyebrow">Site detail</p><h1>{{ site_name }}</h1></div>
   <a id="overview-link" class="text-link" href="{{ url_for('views.overview') }}">Back to overview</a>
 </div>
-{% include "_filters.html" %}
+{% with readership_filter=true %}{% include "_filters.html" %}{% endwith %}
+<p id="readership-note" class="legend-note" aria-live="polite"></p>
 <div id="page-error" class="alert hidden" role="alert"></div>
+<section id="site-metrics" class="metric-grid overview-metrics" aria-label="Site readership" hidden></section>
 <section class="panel chart-panel">
   <div class="panel-heading"><div><p class="eyebrow">Trend</p><h2 id="traffic-heading">Requests and daily visitors</h2></div></div>
   <div class="chart-wrap"><canvas id="site-chart"></canvas></div>
-  <p class="chart-hint">Click a point on the chart to investigate that day or hour.</p>
+  <p class="chart-hint">Click a chart point to investigate requests for that day or hour.</p>
   <div id="traffic-leads" class="traffic-leads hidden" aria-live="polite"></div>
 </section>
 <section id="investigation-panel" class="panel investigation-panel hidden" aria-live="polite">
@@ -26,48 +28,48 @@
   <p id="investigation-copy-status" class="investigation-copy-status" role="status"></p>
   <div id="investigation-content"></div>
 </section>
-<section class="panel">
-  <div class="panel-heading">
-    <div><p class="eyebrow">Automatic observations</p><h2>What happened</h2></div>
-    <span class="legend-note">Gold markers appear on the chart</span>
-  </div>
-  <ol id="site-event-journal" class="event-journal" aria-live="polite"></ol>
-</section>
 <div class="detail-grid">
   <section class="panel span-two">
     <div class="panel-heading"><div><p class="eyebrow">Content</p><h2>Top pages</h2></div><div class="pager"><button id="pages-prev">Previous</button><button id="pages-next">Next</button></div></div>
-    <div class="table-wrap"><table><thead><tr><th>Path</th><th>Requests</th><th>Visitor-days</th></tr></thead><tbody id="pages-table"></tbody></table></div>
+    <div class="table-wrap"><table><thead><tr><th>Path</th><th id="top-pages-metric">Page views</th><th>Visitor-days</th></tr></thead><tbody id="pages-table"></tbody></table></div>
   </section>
-  <section class="panel">
+  <section class="panel" data-request-detail hidden>
     <div class="panel-heading"><div><p class="eyebrow">Discovery</p><h2>Referrers</h2></div></div>
     <div class="table-wrap"><table><thead><tr><th>Source</th><th>Requests</th></tr></thead><tbody id="referrers-table"></tbody></table></div>
   </section>
-  <section class="panel">
+  <section class="panel" data-request-detail hidden>
     <div class="panel-heading"><div><p class="eyebrow">Responses</p><h2>Status codes</h2></div></div>
     <div class="chart-wrap small"><canvas id="status-chart"></canvas></div>
   </section>
-  <section class="panel">
+  <section class="panel" data-request-detail hidden>
     <div class="panel-heading"><div><p class="eyebrow">Broken links</p><h2>Top 404 paths</h2></div></div>
     <div class="table-wrap"><table><thead><tr><th>Path</th><th>Requests</th></tr></thead><tbody id="missing-table"></tbody></table></div>
   </section>
-  <section class="panel">
+  <section class="panel" data-request-detail hidden>
     <div class="panel-heading"><div><p class="eyebrow">Clients</p><h2>Browsers</h2></div></div>
     <div class="table-wrap"><table><thead><tr><th>Family</th><th>Requests</th></tr></thead><tbody id="browsers-table"></tbody></table></div>
   </section>
-  <section class="panel">
+  <section class="panel" data-request-detail hidden>
     <div class="panel-heading"><div><p class="eyebrow">Clients</p><h2>Operating systems</h2></div></div>
     <div class="table-wrap"><table><thead><tr><th>Family</th><th>Requests</th></tr></thead><tbody id="os-table"></tbody></table></div>
   </section>
-  <section class="panel">
+  <section class="panel" data-request-detail hidden>
     <div class="panel-heading"><div><p class="eyebrow">Location</p><h2>Countries</h2></div></div>
     <div class="table-wrap"><table><thead><tr><th>Country</th><th>Requests</th></tr></thead><tbody id="countries-table"></tbody></table></div>
     {% if geoip_enabled %}
     <p class="data-attribution"><a href="https://db-ip.com" target="_blank" rel="noopener noreferrer">IP Geolocation by DB-IP</a></p>
     {% endif %}
   </section>
-  <section class="panel">
+  <section class="panel" data-request-detail hidden>
     <div class="panel-heading"><div><p class="eyebrow">Automation</p><h2>Bot traffic</h2></div></div>
     <div class="table-wrap"><table><thead><tr><th>Crawler</th><th>Requests</th></tr></thead><tbody id="bots-table"></tbody></table></div>
   </section>
 </div>
+<section class="panel" data-request-detail hidden>
+  <div class="panel-heading">
+    <div><p class="eyebrow">Automatic observations</p><h2>What happened</h2></div>
+    <span class="legend-note">Gold markers appear on the chart</span>
+  </div>
+  <ol id="site-event-journal" class="event-journal" aria-live="polite"></ol>
+</section>
 {% endblock %}

@@ -55,6 +55,7 @@ class ParsedRequest:
     is_asset: int
     country: Optional[str]
     request_time_ms: Optional[int]
+    content_type: Optional[str] = None
 
 
 def daily_ip_hash(secret_key: str, day: str, remote_addr: str) -> str:
@@ -126,6 +127,7 @@ def parse_line(
             raise ParseError("Invalid request time")
         request_time_ms = round(seconds * 1000)
     remote_addr = fields.get("remote_addr") or ""
+    media_type = (fields.get("sent_http_content_type") or "").partition(";")[0].strip().lower()
     return ParsedRequest(
         host=normalized_host,
         ts=int(occurred.timestamp()),
@@ -145,6 +147,7 @@ def parse_line(
         is_asset=int(path.lower().endswith(ASSET_EXTENSIONS)),
         country=country,
         request_time_ms=request_time_ms,
+        content_type=_dash_to_empty(media_type),
     )
 
 

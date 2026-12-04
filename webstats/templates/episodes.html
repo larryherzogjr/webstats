@@ -21,9 +21,9 @@
 <section class="panel episode-index-panel">
   <div class="panel-heading">
     <div><p class="eyebrow">Rise · peak · decay · aftermath</p><h2>Reconstructed episodes</h2></div>
-    <span class="legend-note">Human page requests only</span>
+    <span class="legend-note">Requests excluding known bots and assets</span>
   </div>
   <div id="episodes-list" class="episodes-list" aria-live="polite"></div>
 </section>
-<p class="muted methodology-note">An episode begins when a site's human page traffic clears an adaptive threshold derived from the preceding 28 days: at least five requests, twice baseline, two standard deviations above baseline, and three requests above baseline. Nearby trigger days are joined, the decay is followed for up to seven days, and the following week is compared with the old baseline. Driver attribution uses permanent daily rollups; it is descriptive, not a claim of causation.</p>
+<p class="muted methodology-note">An episode begins when a site's filtered traffic clears an adaptive threshold derived from the preceding 28 days: at least five requests, twice baseline, two standard deviations above baseline, and three requests above baseline. Nearby trigger days are joined, the decay is followed for up to seven days, and the following week is compared with the old baseline. Driver attribution uses permanent daily rollups; it is descriptive, not a claim of causation.</p>
 {% endblock %}

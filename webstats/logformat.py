@@ -27,6 +27,7 @@ FIELD_PATTERNS: Dict[str, str] = {
     "bytes_sent": r"(?P<bytes_sent>\d+|-)",
     "http_referer": r"(?P<http_referer>[^\"]*)",
     "http_user_agent": r"(?P<http_user_agent>[^\"]*)",
+    "sent_http_content_type": r'(?P<sent_http_content_type>[^"]*)',
     "request_time": r"(?P<request_time>[\d.]+)",
 }
 
@@ -58,8 +59,15 @@ def compile_log_format(value: str) -> CompiledLogFormat:
     normalized = value.strip()
     source = expand_format(value)
     optional_request_time = normalized in {
-        "combined_host", "host_combined", "combined with $host prefix",
+        "combined", "combined_host", "host_combined", "combined with $host prefix",
     }
+    # Both deployed formats may coexist in a live or rotated log.
+    type_suffix = ' "$sent_http_content_type"'
+    optional_content_type = (
+        optional_request_time or source.endswith(type_suffix) or source.endswith(" $request_time")
+    )
+    if source.endswith(type_suffix):
+        source = source[:-len(type_suffix)]
     pieces = []
     position = 0
     seen = set()
@@ -93,13 +101,15 @@ def compile_log_format(value: str) -> CompiledLogFormat:
         # format. Keeping the suffix optional lets the same parser consume old
         # rotated logs during and after the rollout.
         pieces.append(r"(?: (?P<request_time>[\d.]+))?")
+    if optional_content_type and "sent_http_content_type" not in seen:
+        pieces.append(r'(?: "(?P<sent_http_content_type>[^"]*)")?')
     required = {"remote_addr", "time_local", "status", "http_user_agent"}
     if not required.issubset(seen):
         missing = ", ".join(f"${name}" for name in sorted(required - seen))
         raise LogFormatError(f"Log format is missing required fields: {missing}")
     if "request" not in seen and not {"request_method", "request_uri"}.issubset(seen):
         raise LogFormatError("Log format needs $request or method and URI fields")
-    return CompiledLogFormat(source=source, pattern=re.compile("^" + "".join(pieces) + "$"))
+    return CompiledLogFormat(source=expand_format(value), pattern=re.compile("^" + "".join(pieces) + "$"))
 
 
 def _inside_quotes(source: str, position: int) -> bool:

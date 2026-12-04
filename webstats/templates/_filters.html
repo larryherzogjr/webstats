@@ -6,6 +6,9 @@
     <button data-days="90">90 days</button>
   </div>
   <div class="custom-dates">
+    {% if readership_filter %}
+    <label>Measure <select id="traffic-metric"><option value="page_views">Page views</option><option value="requests">Requests</option></select></label>
+    {% endif %}
     {% if site_filter %}
     <label>Site <select id="site-filter"><option value="">All sites</option></select></label>
     {% endif %}

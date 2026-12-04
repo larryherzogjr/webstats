@@ -23,7 +23,7 @@ from .episodes import detect_episodes
 from .privacy import INDIVIDUAL_ACTIVITY_PRIVATE_SITES
 from .reliability import detect_error_bursts
 from .robots import fetch_robots_policies, parse_robots, path_allowed, policy_for
-from .rollup import PROBE_PATH_PREFIXES, PROBE_PATHS
+from .pageviews import is_probe_path as _is_probe_path
 from .sitemaps import fetch_sitemap_inventories
 
 
@@ -149,13 +149,6 @@ def _metric_column(bots: int, assets: int) -> str:
     if assets:
         return "human_requests"
     return "human_nonasset_requests"
-
-
-def _is_probe_path(path: str) -> bool:
-    lowered = path.lower()
-    return lowered in PROBE_PATHS or any(
-        lowered.startswith(prefix) for prefix in PROBE_PATH_PREFIXES
-    )
 
 
 def _edit_distance(left: str, right: str) -> int:
@@ -527,15 +520,15 @@ def _change_narrative(
     percent = summary["change_percent"]
     if not previous:
         lines = [
-            f"This window recorded {current:,} human page requests; the preceding "
+            f"This window recorded {current:,} filtered requests; the preceding "
             "window has no comparable traffic."
         ]
     elif current == previous:
-        lines = [f"Human page traffic held steady at {current:,} requests."]
+        lines = [f"Filtered traffic held steady at {current:,} requests."]
     else:
         direction = "rose" if current > previous else "fell"
         lines = [
-            f"Human page traffic {direction} {abs(percent):g}% to {current:,} "
+            f"Filtered traffic {direction} {abs(percent):g}% to {current:,} "
             f"requests, from {previous:,} in the preceding equal-length window."
         ]
     if pages:
@@ -961,7 +954,7 @@ def _content_state(page: dict[str, Any]) -> tuple[str, str]:
     if humans == 0:
         return "quiet", "Previously read, but quiet throughout the selected window."
     if crawlers >= max(5, humans * 3):
-        return "crawler-heavy", "Crawler requests outnumber human visits by at least three to one."
+        return "crawler-heavy", "Crawler requests outnumber filtered requests by at least three to one."
     return "active", "Receiving human attention in the selected window."
 
 
@@ -1866,14 +1859,14 @@ def performance_reliability():
         narrative = (
             f"Webstats found {len(incidents):,} reliability signal"
             f"{'s' if len(incidents) != 1 else ''}. {summary['timing_coverage_percent']:g}% "
-            f"of successful human page responses carried timing telemetry; application "
+            f"of successful filtered responses carried timing telemetry; application "
             f"errors totalled {summary['app_4xx'] + summary['app_5xx']:,}."
         )
     else:
         narrative = (
             f"No material latency, payload, or error regression was detected. "
             f"Timing coverage is {summary['timing_coverage_percent']:g}% across "
-            f"{summary['requests']:,} successful human page responses."
+            f"{summary['requests']:,} successful filtered responses."
         )
     return jsonify({
         "from": start_text, "to": end_text,
@@ -2298,15 +2291,15 @@ def _briefing_narrative(
     lines = []
     if previous == 0:
         lines.append(
-            f"The week recorded {requests:,} human page request{'s' if requests != 1 else ''}; "
+            f"The week recorded {requests:,} filtered request{'s' if requests != 1 else ''}; "
             "there is no comparable traffic in the prior week."
         )
     elif requests == previous:
-        lines.append(f"Traffic held steady at {requests:,} human page requests.")
+        lines.append(f"Traffic held steady at {requests:,} filtered requests.")
     else:
         direction = "rose" if requests > previous else "fell"
         lines.append(
-            f"Human page traffic {direction} {abs(change):g}% to {requests:,} requests, "
+            f"Filtered traffic {direction} {abs(change):g}% to {requests:,} requests, "
             f"from {previous:,} in the comparable prior period."
         )
     gainers = [page for page in pages if page["change"] > 0]
@@ -2634,7 +2627,7 @@ def _pulse_classification(
             date.fromisoformat(row["first_recent"]) - previous_seen
         ).days
     if recent and first_seen >= recent_start:
-        return "debut", "New content receiving its first human visits.", None
+        return "debut", "New content receiving its first filtered requests.", None
     if recent and quiet_days is not None and quiet_days >= 30:
         return (
             "resurfaced",
@@ -3305,6 +3298,100 @@ def almanac():
         },
         "record_breakers": list(reversed(record_breakers)),
         "on_this_day": on_this_day,
+    })
+
+
+@api_bp.get("/readership")
+@login_required
+def readership():
+    """Daily readership. A null bucket has no reconstructable coverage."""
+    start, end = _date_range()
+    limit = _int_arg("limit", 25, 1, 100)
+    offset = _int_arg("offset", 0, 0, 1_000_000)
+    path = _path_arg() if "path" in request.args else None
+    days = _day_buckets(start, end)
+    with _conn() as conn:
+        conn.execute("BEGIN")
+        site = _requested_site(conn)
+        if path and site is None:
+            raise ApiError("A page path requires a site")
+        sites = [site] if site else conn.execute("SELECT id,name FROM sites ORDER BY name").fetchall()
+        covered = {r[0] for r in conn.execute(
+            "SELECT day FROM readership_days WHERE day BETWEEN ? AND ?", (start, end)
+        )}
+        where = "day BETWEEN ? AND ?"
+        args = [start, end]
+        if site:
+            where += " AND site_id=?"
+            args.append(site["id"])
+        table = "daily_readership"
+        if path:
+            table = "daily_page_views"
+            where += " AND path=?"
+            args.append(path)
+        previous = {}
+        prior_end = date.fromisoformat(start) - timedelta(days=1)
+        prior_start = prior_end - timedelta(days=len(days) - 1)
+        if site is None and len(covered) == len(days):
+            prior_days = conn.execute(
+                "SELECT COUNT(*) FROM readership_days WHERE day BETWEEN ? AND ?",
+                (prior_start.isoformat(), prior_end.isoformat()),
+            ).fetchone()[0]
+            if prior_days == len(days):
+                previous = dict(conn.execute(
+                    """SELECT site_id,SUM(page_views) FROM daily_readership
+                       WHERE day BETWEEN ? AND ? GROUP BY site_id""",
+                    (prior_start.isoformat(), prior_end.isoformat()),
+                ))
+        counts = {(row["site_id"], row["day"]): row for row in conn.execute(
+            f"SELECT site_id,day,page_views,estimated_views,visitors FROM {table} WHERE {where}", args
+        )}
+        ranked = []
+        if not path:
+            site_condition = "AND p.site_id=?" if site else ""
+            ranked = [dict(r) for r in conn.execute(
+                f"""SELECT s.name site, p.path, SUM(p.page_views) page_views,
+                           SUM(p.visitors) visitor_days, SUM(p.estimated_views) estimated_views
+                    FROM daily_page_views p JOIN sites s ON s.id=p.site_id
+                    WHERE p.day BETWEEN ? AND ? {site_condition} GROUP BY p.site_id,p.path
+                    ORDER BY page_views DESC, site, p.path LIMIT ? OFFSET ?""",
+                (start, end, *((site["id"],) if site else ()), limit, offset),
+            )]
+        lifetime = {}
+        if path:
+            lifetime = dict(conn.execute(
+                """SELECT MIN(day) first_seen, MAX(day) last_seen FROM daily_page_views
+                   WHERE site_id=? AND path=?""", (site["id"], path)
+            ).fetchone())
+
+    series = []
+    cards = []
+    totals = {"page_views": 0, "estimated_views": 0, "visitor_days": 0}
+    for item in sites:
+        summary = dict.fromkeys(totals, 0)
+        for day in days:
+            row = counts.get((item["id"], day))
+            empty = 0 if day in covered else None
+            bucket = {
+                "site": item["name"], "day": day,
+                "page_views": row["page_views"] if row else empty,
+                "estimated_views": row["estimated_views"] if row else empty,
+                "visitor_days": row["visitors"] if row else empty,
+            }
+            series.append(bucket)
+            for key in summary:
+                summary[key] += bucket[key] or 0
+        for key in totals:
+            totals[key] += summary[key]
+        prior = previous.get(item["id"])
+        change = round(100 * (summary["page_views"] - prior) / prior, 1) if prior else None
+        cards.append({"name": item["name"], "change_percent": change,
+                      **{k: v if covered else None for k, v in summary.items()}})
+    return jsonify({
+        "from": start, "to": end, "coverage": {"available_days": len(covered),
+                                              "unavailable_days": len(days) - len(covered)},
+        "sites": cards, "series": series, "pages": ranked, **lifetime,
+        "totals": {k: v if covered else None for k, v in totals.items()},
     })
 
 
@@ -4469,10 +4556,15 @@ def live():
     minutes = _int_arg("minutes", 60, 1, 1440)
     limit = _int_arg("limit", 40, 1, 100)
     bots, assets = _flags()
+    metric = request.args.get("metric", "requests")
+    if metric not in {"requests", "page_views"}:
+        raise ApiError("Unknown live metric")
+    membership = "AND r.id IN (SELECT request_id FROM retained_page_views)" if metric == "page_views" else ""
     generated_at = int(datetime.now(timezone.utc).timestamp())
     cutoff = generated_at - minutes * 60
     private_placeholders = ",".join("?" for _ in LIVE_PRIVATE_SITES)
     with _conn() as conn:
+        conn.execute("BEGIN")
         site = _requested_site(conn)
         aggregate_site_clause = "WHERE s.id=?" if site else ""
         request_site_clause = "AND r.site_id=?" if site else ""
@@ -4486,6 +4578,7 @@ def live():
                        COALESCE(SUM(r.bytes),0) bytes
                 FROM sites s LEFT JOIN requests r ON r.site_id=s.id AND r.ts>=?
                   AND (?=1 OR r.is_bot=0) AND (?=1 OR r.is_asset=0)
+                  {membership}
                 {aggregate_site_clause}
                 GROUP BY s.id ORDER BY requests DESC, s.name
                 """,
@@ -4501,6 +4594,7 @@ def live():
                        r.country, r.referrer_host
                 FROM requests r JOIN sites s ON s.id=r.site_id
                 WHERE r.ts>=? AND r.is_bot=0 AND r.is_asset=0
+                  {membership}
                   AND r.method IN ('GET', 'HEAD')
                   AND r.status BETWEEN 200 AND 399
                   AND s.name NOT IN ({private_placeholders})
@@ -4574,6 +4668,7 @@ def live():
                        COUNT(DISTINCT r.ip_hash) visitors
                 FROM requests r JOIN sites s ON s.id=r.site_id
                 WHERE r.ts>=? AND r.is_bot=0 AND r.is_asset=0
+                  {membership}
                   AND r.method IN ('GET', 'HEAD')
                   AND r.status BETWEEN 200 AND 399
                   AND r.country IS NOT NULL
@@ -4592,6 +4687,7 @@ def live():
                        COUNT(DISTINCT r.site_id) sites
                 FROM requests r JOIN sites s ON s.id=r.site_id
                 WHERE r.ts>=? AND r.is_bot=0 AND r.is_asset=0
+                  {membership}
                   AND r.method IN ('GET', 'HEAD')
                   AND r.status BETWEEN 200 AND 399
                   AND s.name NOT IN ({private_placeholders})
@@ -4601,6 +4697,7 @@ def live():
             ).fetchone()
         )
     return jsonify({
+        "metric": metric,
         "minutes": minutes,
         "sites": rows,
         "activity": activity,

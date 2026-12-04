@@ -64,6 +64,19 @@ class ParserTests(unittest.TestCase):
         )
         self.assertEqual(timed.request_time_ms, 1247)
 
+    def test_media_type_suffix_across_rotations(self):
+        line = (FIXTURES / "combined_host.log").read_text().strip()
+        for fmt in ("combined_host", '$host ' + COMBINED + ' $request_time',
+                    '$host ' + COMBINED + ' $request_time "$sent_http_content_type"'):
+            for suffix, timing, mime in [
+                ("", None, None), (" 0.237", 237, None), (' 0.237 "-"', 237, None),
+                (' 0.237 "TEXT/HTML; charset=UTF-8"', 237, "text/html"),
+                (' 0.100 "application/json"', 100, "application/json"),
+            ]:
+                with self.subTest(fmt=fmt, suffix=suffix):
+                    row = parse_line(line + suffix, compile_log_format(fmt), "site.test", "secret")
+                    self.assertEqual((row.request_time_ms, row.content_type), (timing, mime))
+
     def test_self_referral_is_removed(self):
         line = (
             '203.0.113.10 - - [28/Sep/2026:10:15:00 -0500] "GET / HTTP/1.1" '

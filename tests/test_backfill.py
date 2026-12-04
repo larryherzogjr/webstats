@@ -58,6 +58,32 @@ class BackfillTests(unittest.TestCase):
             with sqlite3.connect(root / "test.db") as conn:
                 self.assertEqual(conn.execute("SELECT COUNT(*) FROM requests").fetchone()[0], 2)
 
+    def test_rotated_mixed_media_formats_are_ingested_once(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            cfg = write_config(root, retention_days=3650)
+            cfg.write_text(cfg.read_text().replace('format = "combined"', 'format = "combined_host"'))
+            base = root / "example.access.log"
+            def entry(path, suffix):
+                return "example.com " + log_line(path).rstrip() + suffix + "\n"
+
+            base.write_text(entry("/legacy", "") + entry("/timed", " 0.250"))
+            self.assertEqual(ingest_once(load_config(cfg)).inserted, 2)
+            with base.open("a") as log:
+                log.write(entry("/article", ' 0.100 "text/html; charset=utf-8"'))
+            base.rename(Path(str(base) + ".1"))
+            base.write_text(entry("/index.json", ' 0.050 "application/json"') + entry("/unknown", ' 0.010 "-"'))
+            self.assertEqual(ingest_once(load_config(cfg)).inserted, 3)
+            self.assertEqual(run(str(cfg)).inserted, 0)
+            with sqlite3.connect(root / "test.db") as conn:
+                self.assertEqual(conn.execute(
+                    "SELECT page_views,estimated_views FROM daily_readership"
+                ).fetchall(), [(4, 3)])
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM requests").fetchone()[0], 5)
+                self.assertEqual(conn.execute(
+                    "SELECT content_type,request_time_ms FROM requests WHERE path='/unknown'"
+                ).fetchone(), (None, 10))
+
     def test_live_ingest_then_uncompressed_rotation_does_not_duplicate(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

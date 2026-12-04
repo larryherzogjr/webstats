@@ -9,6 +9,8 @@ from typing import Iterable, Optional
 from zoneinfo import ZoneInfo
 
 from .bots import AI_AGENTS, classify_feed_reader
+from .pageviews import is_probe_path, refresh_readership
+
 VISITOR_MILESTONES = (
     100, 250, 500, 1_000, 2_500, 5_000, 10_000, 25_000, 50_000,
     100_000, 250_000, 500_000, 1_000_000,
@@ -20,37 +22,6 @@ SUMMARY_EVENT_KINDS = (
     "traffic_record", "traffic_spike", "visitor_milestone",
     "feed_subscriber_milestone",
 )
-PROBE_PATH_PREFIXES = (
-    "/.env", "/.git", "/.svn", "/wp-admin", "/wp-content",
-    "/wp-includes", "/vendor/phpunit", "/cgi-bin/", "/actuator",
-    "/_profiler", "/server-status", "/phpmyadmin", "/boaform",
-)
-PROBE_PATHS = {"/wp-login.php", "/xmlrpc.php", "/phpinfo.php"}
-_RESURFACED_QUERY = """
-    WITH current_pages AS (
-        SELECT r.site_id, MIN(r.ts) occurred_at, r.day, r.path
-        FROM requests r
-        WHERE r.day=? AND r.is_bot=0 AND r.is_asset=0
-          AND r.method IN ('GET', 'HEAD')
-          AND r.status BETWEEN 200 AND 399
-        GROUP BY r.site_id, r.day, r.path
-    )
-    SELECT * FROM (
-        SELECT current_pages.*,
-               (
-                   SELECT MAX(old.day)
-                   FROM daily_page_status AS old
-                        INDEXED BY daily_page_status_history
-                   WHERE old.site_id=current_pages.site_id
-                     AND old.path=current_pages.path
-                     AND old.day<current_pages.day
-                     AND old.status BETWEEN 200 AND 399
-                     AND old.human_nonasset_requests>0
-               ) previous_seen
-        FROM current_pages
-    )
-    WHERE previous_seen <= date(?, '-30 days')
-"""
 
 
 def maintain_rollups(
@@ -82,10 +53,16 @@ def maintain_rollups(
                     (late, day),
                 )
             continue
-        recompute_day(conn, day)
         raw_requests = conn.execute(
             "SELECT COUNT(*) FROM requests WHERE day=?", (day,)
         ).fetchone()[0]
+        previous = conn.execute(
+            "SELECT raw_requests FROM rollup_days WHERE day=?", (day,)
+        ).fetchone()
+        if previous and raw_requests < previous["raw_requests"]:
+            # Preserve complete aggregates when an open day's raw copy is partial.
+            continue
+        recompute_day(conn, day)
         state = "sealed" if day < cutoff else "open"
         conn.execute(
             """
@@ -111,7 +88,7 @@ def maintain_rollups(
     conn.commit()
 
 
-def recompute_day(conn: sqlite3.Connection, day: str) -> None:
+def recompute_day(conn: sqlite3.Connection, day: str, *, readership: bool = True) -> None:
     tables = (
         "daily_filter", "daily_path",
         "daily_referrer", "daily_page_referrer", "daily_agent",
@@ -241,7 +218,8 @@ def recompute_day(conn: sqlite3.Connection, day: str) -> None:
     _refresh_feed_readers_for_day(conn, day)
     _refresh_journeys_for_day(conn, day)
     _refresh_events_for_day(conn, day)
-    _refresh_pages_for_day(conn, day)
+    if readership:
+        refresh_readership(conn, day)
 
 
 def _percentile(values: list[int], percentile: float) -> Optional[int]:
@@ -250,13 +228,6 @@ def _percentile(values: list[int], percentile: float) -> Optional[int]:
     ordered = sorted(values)
     index = max(0, min(len(ordered) - 1, int(len(ordered) * percentile + .999999) - 1))
     return ordered[index]
-
-
-def _is_probe_path(path: str) -> bool:
-    lowered = path.lower()
-    return lowered in PROBE_PATHS or any(
-        lowered.startswith(prefix) for prefix in PROBE_PATH_PREFIXES
-    )
 
 
 def _refresh_performance_for_day(conn: sqlite3.Connection, day: str) -> None:
@@ -288,7 +259,7 @@ def _refresh_performance_for_day(conn: sqlite3.Connection, day: str) -> None:
         if row["is_asset"]:
             continue
         site = site_groups[row["site_id"]]
-        probe = _is_probe_path(row["path"])
+        probe = is_probe_path(row["path"])
         if probe:
             site["scanner_requests"] += 1
             site["scanner_errors"] += int(row["status"] >= 400)
@@ -579,102 +550,6 @@ def _refresh_events_for_day(conn: sqlite3.Connection, day: str) -> None:
     for row in crawlers:
         _upsert_event(conn, row, "first_ai_visit")
 
-    page_candidates = conn.execute(
-        """
-        SELECT site_id, ts, day, path, NULL referrer_host,
-               NULL ua_family, country
-        FROM (
-            SELECT r.site_id, r.ts, r.day, r.path, r.country,
-                   ROW_NUMBER() OVER (
-                       PARTITION BY r.site_id, r.path ORDER BY r.ts, r.id
-                   ) position
-            FROM requests r
-            WHERE r.day=? AND r.is_bot=0 AND r.is_asset=0
-              AND r.method IN ('GET', 'HEAD') AND r.status BETWEEN 200 AND 399
-              AND NOT EXISTS (
-                  SELECT 1 FROM pages known
-                  WHERE known.site_id=r.site_id AND known.path=r.path
-                    AND known.first_seen_day < r.day
-              )
-        ) WHERE position=1
-        """,
-        (day,),
-    )
-    for row in page_candidates:
-        if _is_meaningful_page(row["path"]):
-            _upsert_event(conn, row, "new_page")
-
-    resurfaced = conn.execute(_RESURFACED_QUERY, (day, day))
-    for row in resurfaced:
-        if not _is_meaningful_page(row["path"]):
-            continue
-        conn.execute(
-            """
-            INSERT INTO events(
-                site_id, kind, event_key, occurred_at, day, path, source
-            ) VALUES (?, 'content_resurfaced', ?, ?, ?, ?, ?)
-            ON CONFLICT(event_key) DO UPDATE SET
-                occurred_at=excluded.occurred_at,
-                source=excluded.source
-            """,
-            (
-                row["site_id"],
-                f"content_resurfaced:{row['site_id']}:{row['path']}:{row['day']}",
-                row["occurred_at"], row["day"], row["path"], row["previous_seen"],
-            ),
-        )
-
-
-def _refresh_pages_for_day(conn: sqlite3.Connection, day: str) -> None:
-    """Maintain permanent first/last page sightings without scanning history."""
-    conn.execute(
-        """
-        INSERT INTO pages(
-            site_id, path, first_seen_day, last_seen_day,
-            first_seen_at, last_seen_at
-        )
-        SELECT site_id, path, day, day, MIN(ts), MAX(ts)
-        FROM requests
-        WHERE day=? AND is_bot=0 AND is_asset=0
-          AND method IN ('GET', 'HEAD') AND status BETWEEN 200 AND 399
-        GROUP BY site_id, path, day
-        ON CONFLICT(site_id, path) DO UPDATE SET
-            first_seen_at=CASE
-                WHEN excluded.first_seen_day < pages.first_seen_day
-                    THEN excluded.first_seen_at
-                WHEN excluded.first_seen_day = pages.first_seen_day
-                     AND pages.first_seen_at IS NULL
-                    THEN excluded.first_seen_at
-                WHEN excluded.first_seen_day = pages.first_seen_day
-                     AND excluded.first_seen_at IS NOT NULL
-                    THEN MIN(pages.first_seen_at, excluded.first_seen_at)
-                ELSE pages.first_seen_at
-            END,
-            last_seen_at=CASE
-                WHEN excluded.last_seen_day > pages.last_seen_day
-                    THEN excluded.last_seen_at
-                WHEN excluded.last_seen_day = pages.last_seen_day
-                     AND pages.last_seen_at IS NULL
-                    THEN excluded.last_seen_at
-                WHEN excluded.last_seen_day = pages.last_seen_day
-                     AND excluded.last_seen_at IS NOT NULL
-                    THEN MAX(pages.last_seen_at, excluded.last_seen_at)
-                ELSE pages.last_seen_at
-            END,
-            first_seen_day=MIN(pages.first_seen_day, excluded.first_seen_day),
-            last_seen_day=MAX(pages.last_seen_day, excluded.last_seen_day)
-        """,
-        (day,),
-    )
-
-
-def _is_meaningful_page(path: str) -> bool:
-    lowered = path.lower()
-    return (
-        path != "/"
-        and lowered not in PROBE_PATHS
-        and not any(lowered.startswith(prefix) for prefix in PROBE_PATH_PREFIXES)
-    )
 
 
 def _summary_timestamp(day: str, timezone_name: str) -> int:

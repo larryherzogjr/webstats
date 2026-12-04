@@ -9,6 +9,8 @@ application presents overview, site-detail, live, and health pages.
 The project is designed for one administrator and one Linux server. Site names,
 log paths, retention, timezone, and log format all live in TOML configuration.
 
+Overview ranks sites and their most-read pages for the selected dates. Open a site or page to see its readership over time. Live uses the same qualifying page requests for its recent activity stream, map and site totals. Switch the measure to Requests on Overview or a detail page for operational diagnostics. Sources, AI crawlers and Problems are available in the main navigation, with specialist reports under More.
+
 ## What is included
 
 - Incremental binary-safe log tailing with inode and byte-offset state.
@@ -101,9 +103,9 @@ log paths, retention, timezone, and log format all live in TOML configuration.
 
 Automatic Moments, the AI field guide, and the RSS readership view use
 permanent daily aggregates. They add no persistent visitor identifier and do
-not extend raw request or IP-hash retention. New-page moments require a
-successful human, non-asset request, ignore common probe paths, and preserve
-only the first sighting. Aggregate moments are rebuilt deterministically, so
+not extend raw request or IP-hash retention. New-page moments require a qualifying page view and corroboration from a sitemap
+or repeated eligible visits. Pick5 requires sitemap evidence. The event records
+the first qualifying sighting. Aggregate moments are rebuilt deterministically, so
 ingest and backfill reruns cannot duplicate them.
 
 The second-generation SQLite layout separates temporary request facts from
@@ -236,8 +238,9 @@ string is also accepted. Required fields
 are `$remote_addr`, `$time_local`, `$status`, `$http_user_agent`, and either
 `$request` or both `$request_method` and `$request_uri`. Unknown variables are
 matched and ignored.
-The supplied production nginx formats append `$request_time`; legacy lines
-without that suffix remain parseable by `combined_host` during rotation.
+The supplied nginx formats append `$request_time "$sent_http_content_type"`.
+Deploy the compatible parser first. It also reads older lines with timing alone
+and legacy lines with neither field during rotation or archive replay.
 
 GeoIP is off by default. To enable it, install the optional dependency with
 `pip install '/opt/webstats[geoip]'`, place a MaxMind-compatible country database
@@ -301,8 +304,7 @@ access_log /var/log/nginx/webstats.access.log webstats_private_host;
 ```
 
 The private format uses `$uri`, not `$request_uri`, so query strings never reach
-the log. It also writes `-` instead of the referrer. Both formats append only
-nginx's aggregate request duration. Test before reloading:
+the log. It also writes `-` instead of the referrer. Both formats append nginx's request duration and response content type. Test before reloading:
 
 ```sh
 sudo nginx -t
@@ -348,6 +350,7 @@ deploying a release that changes the schema.
 All routes require the admin session except `/api/health`:
 
 - `GET /api/sites`
+- `GET /api/readership?from=&to=&site=&limit=&offset=` (optional `path` for one site)
 - `GET /api/overview?from=&to=&bots=0&assets=0`
 - `GET /api/site/<name>/timeseries?from=&to=&interval=day|hour` includes
   `leads` for completed, sufficiently supported traffic spikes.
@@ -372,7 +375,7 @@ All routes require the admin session except `/api/health`:
 - `GET /api/journeys?from=&to=&site=`
 - `GET /api/link-atlas?from=&to=&site=&source=&limit=`
 - `GET /api/galaxy?from=&to=&site=&limit=`
-- `GET /api/live?minutes=60&limit=40`
+- `GET /api/live?metric=page_views&minutes=60&limit=40`
 - `GET /api/health`
 
 Dates use `YYYY-MM-DD`. Visitor-day totals are sums of daily unique hashes. They

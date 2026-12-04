@@ -10,7 +10,7 @@ from .bots import classify_user_agent
 from .config import Config
 
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 11
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_version (
@@ -41,7 +41,8 @@ CREATE TABLE IF NOT EXISTS requests (
     is_bot INTEGER NOT NULL DEFAULT 0 CHECK (is_bot IN (0, 1)),
     is_asset INTEGER NOT NULL DEFAULT 0 CHECK (is_asset IN (0, 1)),
     country TEXT,
-    request_time_ms INTEGER
+    request_time_ms INTEGER,
+    content_type TEXT
 );
 CREATE INDEX IF NOT EXISTS requests_site_ts ON requests(site_id, ts);
 CREATE INDEX IF NOT EXISTS requests_site_path ON requests(site_id, path);
@@ -78,6 +79,25 @@ CREATE TABLE IF NOT EXISTS pages (
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS pages_last_seen
     ON pages(last_seen_day DESC, site_id);
+CREATE TABLE IF NOT EXISTS readership_days (
+    day TEXT PRIMARY KEY
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS retained_page_views (
+    request_id INTEGER PRIMARY KEY REFERENCES requests(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS daily_readership (
+    site_id INTEGER NOT NULL, day TEXT NOT NULL, page_views INTEGER NOT NULL,
+    estimated_views INTEGER NOT NULL, visitors INTEGER NOT NULL,
+    PRIMARY KEY(site_id, day)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS daily_page_views (
+    site_id INTEGER NOT NULL, path TEXT NOT NULL, day TEXT NOT NULL,
+    page_views INTEGER NOT NULL, estimated_views INTEGER NOT NULL,
+    visitors INTEGER NOT NULL, first_at INTEGER NOT NULL, last_at INTEGER NOT NULL,
+    first_country TEXT,
+    PRIMARY KEY(site_id, path, day)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS daily_page_views_day ON daily_page_views(day, site_id);
 CREATE TABLE IF NOT EXISTS daily_filter (
     site_id INTEGER NOT NULL REFERENCES sites(id), day TEXT NOT NULL,
     include_bots INTEGER NOT NULL, include_assets INTEGER NOT NULL,
@@ -246,6 +266,8 @@ CREATE TABLE IF NOT EXISTS events (
     value INTEGER,
     created_at INTEGER NOT NULL DEFAULT (unixepoch())
 );
+CREATE INDEX IF NOT EXISTS events_content_path ON events(site_id, path)
+    WHERE kind IN ('new_page','content_resurfaced');
 CREATE INDEX IF NOT EXISTS events_day ON events(day, occurred_at DESC);
 CREATE INDEX IF NOT EXISTS events_site_day
     ON events(site_id, day, occurred_at DESC);
@@ -363,7 +385,7 @@ def _recompute_retained_days(conn: sqlite3.Connection) -> None:
         )
     ]
     for day in days:
-        recompute_day(conn, day)
+        recompute_day(conn, day, readership=False)
 
 
 def _migrate_3_to_4(conn: sqlite3.Connection) -> None:
@@ -452,6 +474,25 @@ def _migrate_8_to_9(conn: sqlite3.Connection) -> None:
     conn.execute("DROP TABLE IF EXISTS daily_traffic")
 
 
+def _migrate_9_to_10(conn: sqlite3.Connection) -> None:
+    from .pageviews import rebuild_retained
+
+    columns = {row["name"] for row in conn.execute("PRAGMA table_info(requests)")}
+    if "content_type" not in columns:
+        conn.execute("ALTER TABLE requests ADD COLUMN content_type TEXT")
+    _execute_schema(conn)
+    rebuild_retained(conn)
+
+
+def _migrate_10_to_11(conn: sqlite3.Connection) -> None:
+    # A direct upgrade from v9 has already built both aggregates and membership.
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='retained_page_views'").fetchone():
+        from .pageviews import rebuild_retained
+
+        _execute_schema(conn)
+        rebuild_retained(conn)
+
+
 MIGRATIONS = {
     1: _migrate_1_to_2,
     2: _migrate_2_to_3,
@@ -461,6 +502,8 @@ MIGRATIONS = {
     6: _migrate_6_to_7,
     7: _migrate_7_to_8,
     8: _migrate_8_to_9,
+    9: _migrate_9_to_10,
+    10: _migrate_10_to_11,
 }
 
 
@@ -516,15 +559,15 @@ def site_id_map(conn: sqlite3.Connection) -> dict[str, int]:
 
 
 def insert_requests(conn: sqlite3.Connection, rows: Iterable[tuple]) -> int:
-    normalized = [(*row, None) if len(row) == 19 else row for row in rows]
+    normalized = (tuple(row) + (None,) * (21 - len(row)) for row in rows)
     before = conn.total_changes
     conn.executemany(
         """
         INSERT OR IGNORE INTO requests(
             source_key, source_fingerprint, site_id, ts, day, ip_hash, method,
             path, query, status, bytes, referrer_host, referrer, user_agent,
-            ua_family, os_family, is_bot, is_asset, country, request_time_ms
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ua_family, os_family, is_bot, is_asset, country, request_time_ms, content_type
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         normalized,
     )

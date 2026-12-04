@@ -3,7 +3,7 @@
 {% block page_id %}live{% endblock %}
 {% block content %}
 <div class="page-heading">
-  <div><p class="eyebrow"><span class="pulse"></span> Refreshes every 10 seconds</p><h1>Live radar</h1></div>
+  <div><p class="eyebrow"><span class="pulse"></span> Last 60 minutes</p><h1>Live readership</h1></div>
   <p id="live-updated" class="range-label"></p>
 </div>
 <section class="filters compact scope-controls" aria-label="Live site filter">
@@ -16,7 +16,7 @@
   <section class="panel radar-panel">
     <div class="panel-heading">
       <div><p class="eyebrow">Recent geography</p><h2>World pulse</h2></div>
-      <span class="legend-note">Successful human page visits</span>
+      <span class="legend-note">Qualifying page views</span>
     </div>
     <svg id="world-radar" class="world-radar" viewBox="0 0 1000 500" role="img" aria-label="Recent visits by country">
       <g class="radar-grid" aria-hidden="true">
@@ -29,8 +29,8 @@
   </section>
   <section class="panel live-stream-panel">
     <div class="panel-heading">
-      <div><p class="eyebrow">Right now</p><h2>Human activity</h2></div>
-      <span class="legend-note">Successful pages, no assets</span>
+      <div><p class="eyebrow">Right now</p><h2>Recent page views</h2></div>
+      <span class="legend-note">Latest ingested views</span>
     </div>
     <ol id="live-stream" class="live-stream"></ol>
     <p id="live-privacy" class="methodology-note"></p>

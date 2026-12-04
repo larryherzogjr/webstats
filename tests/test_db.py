@@ -56,6 +56,98 @@ class DatabaseMigrationTests(unittest.TestCase):
             self.assertNotIn("daily_traffic", tables)
             self.assertIn("WITHOUT ROWID", aggregate_sql)
 
+    def test_v10_upgrade_rebuilds_live_membership_and_pruning_removes_it(self):
+        from webstats.db import insert_requests
+
+        with tempfile.TemporaryDirectory() as temp:
+            cfg = self.config(Path(temp))
+            with connect(cfg.storage.db_path) as conn:
+                initialize(conn, cfg)
+                day = "2026-11-27"
+                insert_requests(conn, [("one", "fp", 1, 10, day, "reader", "GET", "/essay",
+                                        None, 200, 100, None, None, "Browser", "Browser",
+                                        "Other", 0, 0, None)])
+                conn.execute("INSERT INTO rollup_days VALUES (?, 'open', 10, 1, 0)", (day,))
+                conn.execute("DROP TABLE retained_page_views")
+                conn.execute("UPDATE schema_version SET version=10")
+                conn.commit()
+                initialize(conn, cfg)
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM retained_page_views").fetchone()[0], 1)
+                conn.execute("DELETE FROM requests WHERE day=?", (day,))
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM retained_page_views").fetchone()[0], 0)
+                self.assertEqual(conn.execute("SELECT page_views FROM daily_readership").fetchone()[0], 1)
+
+    def test_v9_rebuild_preserves_protected_history_and_retries_atomically(self):
+        from unittest.mock import patch
+        from webstats.pageviews import rebuild_retained
+        from webstats.db import insert_requests
+
+        with tempfile.TemporaryDirectory() as temp:
+            cfg = self.config(Path(temp))
+            with connect(cfg.storage.db_path) as conn:
+                initialize(conn, cfg)
+                old, early, current, partial = "2026-08-01", "2026-09-28", "2026-11-27", "2026-11-28"
+                conn.executemany("INSERT INTO rollup_days VALUES (?,?,0,?,0)", [
+                    (old, "sealed", 100), (early, "open", 2), (current, "open", 3),
+                    (partial, "open", 20),
+                ])
+                observations = [
+                    (early, "/index.json", 200), (early, "/essay", 302),
+                    (current, "/essay", 200), (current, "/essay", 200),
+                    (current, "/old", 200), (partial, "/partial", 200),
+                ]
+                for n, (day, path, status) in enumerate(observations):
+                    insert_requests(conn, [(str(n), str(n), 1, n+1, day, f"reader{n}",
+                        "GET", path, None, status, 1, None, None, "Mozilla/5.0", "Chrome",
+                        "Other", 0, 0, None)])
+                conn.executemany("INSERT INTO pages VALUES (1,?,?,?,?,?)", [
+                    ("/index.json", early, early, 1, 1), ("/essay", early, current, 2, 4),
+                    ("/old", old, current, 1, 5),
+                ])
+                conn.executemany("""INSERT INTO events(site_id,kind,event_key,occurred_at,day,path)
+                    VALUES (1,?,?,1,?,?)""", [
+                        ("new_page", "new_page:1:/index.json", early, "/index.json"),
+                        ("new_page", "new_page:1:/old", old, "/old"),
+                        ("new_page", "new_page:1:/essay", early, "/essay"),
+                        ("content_resurfaced", "content_resurfaced:1:/essay:" + current, current, "/essay"),
+                        ("first_ai_visit", "keep-ai", early, "/index.json"),
+                    ])
+                for table in ("readership_days", "daily_readership", "daily_page_views"):
+                    conn.execute(f"DROP TABLE {table}")
+                conn.execute("ALTER TABLE requests DROP COLUMN content_type")
+                conn.execute("UPDATE schema_version SET version=9")
+                conn.commit()
+
+                def interrupted(db):
+                    rebuild_retained(db)
+                    raise RuntimeError("interrupted rebuild")
+
+                with patch("webstats.pageviews.rebuild_retained", side_effect=interrupted):
+                    with self.assertRaisesRegex(RuntimeError, "interrupted"):
+                        initialize(conn, cfg)
+                self.assertEqual(conn.execute("SELECT version FROM schema_version").fetchone()[0], 9)
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM events").fetchone()[0], 5)
+                initialize(conn, cfg)
+
+                def snapshot():
+                    return {table: [tuple(r) for r in conn.execute(f"SELECT * FROM {table} ORDER BY 1,2")]
+                            for table in ("daily_readership", "daily_page_views", "events", "pages")}
+
+                before = snapshot()
+                self.assertEqual([r[0] for r in conn.execute("SELECT day FROM readership_days ORDER BY day")],
+                                 [early, current])
+                self.assertEqual([tuple(r) for r in conn.execute(
+                    "SELECT day,page_views,estimated_views FROM daily_readership"
+                )], [(current, 3, 3)])
+                registry = {r["path"]: (r["first_seen_day"], r["last_seen_day"])
+                            for r in conn.execute("SELECT * FROM pages")}
+                self.assertEqual(registry, {"/essay": (current, current), "/old": (old, current)})
+                events = dict(conn.execute("SELECT event_key,day FROM events"))
+                self.assertEqual(events, {"new_page:1:/essay": current, "new_page:1:/old": old,
+                                          "keep-ai": early})
+                rebuild_retained(conn)
+                self.assertEqual(before, snapshot())
+
     def test_version_eight_adds_lifecycle_tables_and_removes_duplicates(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
